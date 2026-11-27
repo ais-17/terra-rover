@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terra Rover | Mission Control</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#0d1913;color:#e6f2e8;font:16px system-ui,sans-serif} main{max-width:1050px;margin:auto;padding:24px} header{border-bottom:1px solid #385143;padding-bottom:24px} h1{font-size:clamp(35px,7vw,64px);margin:12px 0;letter-spacing:-2px} h2{font-size:21px;margin-top:0} p{line-height:1.6;color:#a7bfaf} small,.muted{color:#a7bfaf} .tag{color:#8de5a7;letter-spacing:2px;font-size:12px;font-weight:bold} .panel,.metric{background:#172b20;border:1px solid #355442;border-radius:18px;padding:22px} .panel{margin-top:20px} .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px} .metric strong{display:block;font-size:32px;margin-top:15px;color:#a2e8b6} .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap} button{background:#a2e8b6;color:#102519;border:0;border-radius:10px;padding:12px 17px;font-weight:700;cursor:pointer} button.secondary{background:#294738;color:#e6f2e8} button:disabled{opacity:.4;cursor:not-allowed} nav{display:flex;gap:18px;flex-wrap:wrap;margin:20px 0} a{color:#a2e8b6} input{background:#0d1913;color:white;border:1px solid #496653;border-radius:8px;padding:12px;max-width:100%} #visionImage{width:100%;max-height:430px;object-fit:contain;display:none;margin-top:15px} #log{white-space:pre-wrap;max-height:180px;overflow:auto;font:13px monospace;color:#b5d2bc} .status{padding:8px 12px;background:#294738;border-radius:30px} footer{margin:30px 0;color:#a7bfaf;font-size:13px}
+</style>
+</head>
+<body><main>
+<header><div class="tag">PERSONAL PROJECT / FIELD ROBOTICS</div><h1>Terra Rover<span style="color:#a2e8b6">.</span></h1><p>Environmental intelligence &amp; biocapsule planting system</p><div class="row"><span class="status" id="status">Offline</span><span id="mode" class="muted">No live data</span></div></header>
+<nav><a href="#monitor">Monitoring</a><a href="#planting">Planting</a><a href="#vision">Computer vision</a><a href="#system">System</a></nav>
+<section class="panel"><h2>01 / Rover connection</h2><div class="row"><button id="connect" onclick="connectRover()">Connect Bluetooth</button><button class="secondary" onclick="disconnectRover()">Disconnect</button><button class="secondary" onclick="demo()">Demo mode</button><button class="secondary" onclick="resetDemo()">Exit demo</button></div><p id="message" role="status">Connect to the ESP32 to receive measurements.</p></section>
+<section class="panel" id="monitor"><h2>02 / Environmental monitoring</h2><div class="grid"><div class="metric">Temperature<strong id="temp">—</strong><small>°C</small></div><div class="metric">Air humidity<strong id="hum">—</strong><small>% RH</small></div><div class="metric">Pressure<strong id="press">—</strong><small>hPa</small></div><div class="metric">Soil moisture<strong id="soil">—</strong><small>% calibrated</small></div></div><h3 id="analysis">Waiting for measurements</h3><p>Indicative screening only. Planting suitability depends on species, soil and local conditions.</p><small id="updated">No measurements received</small></section>
+<section class="panel" id="planting"><h2>03 / Biocapsule deployment</h2><p>Send a single planting request to the rover. Actual deployment must be confirmed by the hardware.</p><div class="grid"><div class="metric">Capsules remaining<strong id="caps">—</strong></div><div class="metric">Confirmed deployments<strong id="planted">—</strong></div></div><p id="plantStatus">No deployment requested.</p><button id="plant" onclick="plantSeed()" disabled>Deploy one capsule</button></section>
+<section class="panel" id="vision"><h2>04 / YOLO computer vision</h2><p>Raspberry Pi detection output. Upload a test image or enter an accessible HTTPS image endpoint for the annotated frame. This page does not run YOLO itself.</p><div class="row"><input type="file" accept="image/*" onchange="loadImage(event)"><input id="visionUrl" type="url" placeholder="https://.../frame.jpg"><button class="secondary" onclick="loadFrame()">Load frame</button></div><p id="visionStatus">Waiting for detection output.</p><img id="visionImage" alt="Rover camera output"></section>
+<section class="panel" id="system"><h2>05 / System architecture</h2><div class="grid"><div class="metric">ESP32<p>BLE communication</p></div><div class="metric">Arduino<p>Environmental sensors &amp; planting mechanism</p></div><div class="metric">Raspberry Pi<p>YOLO image processing</p></div></div><h3>Activity log</h3><div id="log" aria-live="polite">System ready.</div></section>
+<footer>Terra Rover • Environmental robotics • Prototype interface</footer>
+</main>
+<script>
+// The same UUIDs must be used in the ESP32 firmware.
+const SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const $ = id => document.getElementById(id);
+let device, command, demoMode=false, buffer='', pending=false, timer, staleTimer;
+let data = {};
+function log(text){ $('log').textContent = new Date().toLocaleTimeString()+'  '+text+'\n'+$('log').textContent.slice(0,4000); }
+function message(text){ $('message').textContent=text; log(text); }
+function render(){
+ for(const key of ['temp','hum','press','soil','caps','planted']) $(key).textContent=Number.isFinite(data[key])?data[key]:'—';
+ const valid=Number.isFinite(data.temp)&&Number.isFinite(data.soil);
+ $('analysis').textContent=!valid?'Waiting for measurements': data.temp>=15&&data.temp<=30&&data.soil>=30&&data.soil<=70?'Within example planting range':'Outside example planting range';
+ $('plant').disabled=pending||(!demoMode&&!device?.gatt?.connected)||!Number.isInteger(data.caps)||data.caps<=0;
+}
+function clearData(){data={};pending=false;clearTimeout(timer);clearTimeout(staleTimer);$('updated').textContent='No measurements received';$('plantStatus').textContent='No deployment requested.';render();}
+function offline(){command=null;buffer='';if(demoMode)return;$('status').textContent='Offline';$('mode').textContent='No live data';clearData();log('Disconnected');}
+function disconnectRover(){if(device?.gatt?.connected)device.gatt.disconnect();offline();}
+async function connectRover(){
+ if(!navigator.bluetooth){message('Web Bluetooth unavailable. Use Chrome or Edge on a supported computer or Chrome on Android.');return;}
+ if(device?.gatt?.connected)return;
+ resetDemo();$('connect').disabled=true;
+ try{
+ device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]}]});
+ device.addEventListener('gattserverdisconnected',offline);
+ const server=await device.gatt.connect();
+ const service=await server.getPrimaryService(SERVICE);
+ command=await service.getCharacteristic(RX);
+ const telemetry=await service.getCharacteristic(TX);
+ telemetry.addEventListener('characteristicvaluechanged',receive);
+ await telemetry.startNotifications();
+ $('status').textContent='Connected';$('mode').textContent='LIVE BLE';message('Connected to '+(device.name||'ESP32'));render();
+ }catch(error){disconnectRover();message(error.message);}finally{$('connect').disabled=false;}
+}
+// ESP32 sends newline-separated JSON. A message may arrive in several BLE packets.
+const decoder=new TextDecoder();
+function receive(event){
+ buffer+=decoder.decode(event.target.value,{stream:true});
+ if(buffer.length>8192){buffer='';return;}
+ let end;
+ while((end=buffer.indexOf('\n'))!==-1){
+ const line=buffer.slice(0,end);buffer=buffer.slice(end+1);
+ try{const packet=JSON.parse(line);if(!packet||typeof packet!=='object')continue;
+ for(const key of ['temp','hum','press','soil','caps','planted'])if(Object.hasOwn(packet,key))data[key]=Number.isFinite(packet[key])?packet[key]:null;
+ if(packet.event==='PLANTED'||packet.event==='ERROR'){pending=false;clearTimeout(timer);$('plantStatus').textContent=packet.event==='PLANTED'?'Hardware reported deployment.':'Hardware reported an error.';log($('plantStatus').textContent);}
+ $('updated').textContent='Received: '+new Date().toLocaleTimeString();render();clearTimeout(staleTimer);staleTimer=setTimeout(()=>{data={};$('updated').textContent='Telemetry stale — waiting for fresh data';render();},15000);
+ }catch(error){log('Invalid telemetry packet');}
+ }
+}
+async function plantSeed(){
+ if($('plant').disabled)return;
+ if(demoMode){data.caps--;data.planted++;$('plantStatus').textContent='Simulated deployment only.';render();log('Demo capsule deployed');return;}
+ if(!command)return;
+ pending=true;render();$('plantStatus').textContent='Sending request...';
+ try{await command.writeValueWithResponse(new TextEncoder().encode('PLANT\n'));if(pending){$('plantStatus').textContent='Request sent; waiting for hardware confirmation.';timer=setTimeout(()=>{pending=false;data.caps=null;$('plantStatus').textContent='No confirmation. Check mechanism before trying again.';render();},10000);}}
+ catch(error){pending=false;data.caps=null;$('plantStatus').textContent='Command failed; verify mechanism.';render();log(error.message);}
+}
+function demo(){if(device?.gatt?.connected)disconnectRover();clearData();demoMode=true;data={temp:24.6,hum:48,press:1013,soil:42,caps:10,planted:0};$('status').textContent='Demo';$('mode').textContent='SIMULATED DATA';$('updated').textContent='Example values, not sensor readings';render();message('Demonstration mode enabled.');}
+function resetDemo(){if(!demoMode)return;demoMode=false;offline();}
+let localImage;
+function showFrame(url,label){const img=$('visionImage');img.onload=()=>{$('visionStatus').textContent=label;img.style.display='block';};img.onerror=()=>{$('visionStatus').textContent='Image could not be loaded.';img.style.display='none';};img.src=url;}
+function loadImage(event){const file=event.target.files[0];if(!file)return;if(localImage)URL.revokeObjectURL(localImage);localImage=URL.createObjectURL(file);showFrame(localImage,'Uploaded test image — not live detection.');}
+function loadFrame(){try{const url=new URL($('visionUrl').value);if(url.protocol!=='https:')throw Error();showFrame(url.href,'External image frame — source must provide YOLO output.');}catch{$('visionStatus').textContent='Enter a valid HTTPS image URL.';}}
+</script></body></html>
